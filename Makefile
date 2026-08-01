@@ -20,7 +20,7 @@ build := .build
 
 check: $(build)/test $(build)/disabled
 	@printf '#include <peek.hpp>\nint main() { PEEK(not_valid); }\n' | \
-		$(CXX) $(CPPFLAGS) $(CXXFLAGS) -I. -x c++ -fsyntax-only -
+		$(CXX) $(CPPFLAGS) $(CXXFLAGS) -nostdinc++ -I. -x c++ -fsyntax-only -
 	@$(build)/test
 	@$(build)/disabled
 

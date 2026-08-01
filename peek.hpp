@@ -1,6 +1,12 @@
 #ifndef PEEK_PEEK_HPP
 #define PEEK_PEEK_HPP
 
+#ifndef PEEK_COMPILED
+#define PEEK_COMPILED 0
+#endif
+
+#if PEEK_COMPILED
+
 #include <cerrno>
 #include <chrono>
 #include <concepts>
@@ -889,12 +895,6 @@ private:
 };
 
 } // namespace peek
-
-#ifndef PEEK_COMPILED
-#define PEEK_COMPILED 0
-#endif
-
-#if PEEK_COMPILED
 
 #define PEEK_DETAIL_JOIN_INNER(left, right) left##right
 #define PEEK_DETAIL_JOIN(left, right) PEEK_DETAIL_JOIN_INNER(left, right)
