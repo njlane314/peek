@@ -16,6 +16,8 @@
 
 #if PEEK_COMPILED
 
+// Standard-library dependencies ------------------------------------------------
+
 #include <cerrno>
 #include <chrono>
 #include <concepts>
@@ -43,15 +45,23 @@ namespace peek {
 
 // Public types -----------------------------------------------------------------
 
+// These bounds keep diagnostics finite even when values are deeply nested or
+// unexpectedly large. A reached bound truncates the diagnostic rather than
+// rejecting the value.
 struct format_options {
+    // Maximum recursive expansion of optionals, variants, tuples, and ranges.
     std::size_t max_depth = 5;
+    // Maximum number of elements inspected from any one forward range.
     std::size_t max_items = 32;
+    // Maximum input bytes rendered from a string; the default bounds scope labels too.
     std::size_t max_string = 256;
+    // Maximum bytes retained by a writer; the default also caps output records.
     std::size_t max_record = 4096;
 };
 
 // This bounded writer is also the target exposed to ADL diagnostic_format
-// overloads, letting custom formatters use ordinary stream insertion.
+// overloads, letting custom formatters use ordinary stream insertion. Its
+// noexcept surface turns allocation and stream failures into bounded text.
 class writer final : public std::streambuf {
 public:
     explicit writer(format_options options = {}) noexcept : writer(options.max_record) {}
@@ -74,8 +84,10 @@ public:
 
     void push(char value) noexcept { append({&value, 1}); }
 
+    // The view is non-owning and remains valid only until mutation or destruction.
     [[nodiscard]] std::string_view view() const noexcept { return text_; }
 
+    // Finalization applies the truncation marker and consumes the accumulated text.
     [[nodiscard]] std::string finish() noexcept
     {
         try {
@@ -128,6 +140,8 @@ private:
     bool truncated_ = false;
 };
 
+// A sink is called synchronously with one complete, newline-terminated record.
+// Calls are serialized; the supplied view is valid only for the duration of the call.
 using sink = std::function<void(std::string_view)>;
 
 namespace detail {
@@ -137,6 +151,7 @@ using buffer = writer;
 // Output -----------------------------------------------------------------------
 
 struct errno_guard {
+    // Diagnostics must not overwrite errno observed by the diagnosed program.
     errno_guard() noexcept : saved(errno) {}
     ~errno_guard() noexcept { errno = saved; }
     int saved;
@@ -212,6 +227,7 @@ concept adl_formattable = requires(writer& out, const T& item) { diagnostic_form
 
 inline void append_escaped(buffer& out, char value, char quote) noexcept
 {
+    // Escaping ASCII controls and delimiters prevents embedded LF record breaks.
     switch (value) {
     case '\\': out.append("\\\\"); break;
     case '\n': out.append("\\n"); break;
@@ -266,6 +282,8 @@ void format_range(buffer& out,
                   const format_options& options,
                   std::size_t depth)
 {
+    // Stop at max_items without traversing the remainder. Sized ranges can still
+    // report the omitted count without consuming additional elements.
     out.push(Map ? '{' : '[');
     auto iterator = std::ranges::begin(value);
     const auto end = std::ranges::end(value);
@@ -293,6 +311,8 @@ void format_range(buffer& out,
 template<class T>
 void format_value(buffer& out, const T& value, const format_options& options, std::size_t depth)
 {
+    // User-defined ADL formatting wins. Native scalar and vocabulary types then
+    // precede structural ranges, with stream insertion as the final fallback.
     using value_type = plain_t<T>;
     if constexpr (adl_formattable<T>) {
         writer custom{options};
@@ -352,6 +372,8 @@ void format_value(buffer& out, const T& value, const format_options& options, st
 template<class T>
 std::string safe_format(const T& value, format_options options = {}) noexcept
 {
+    // Keep formatting failure out of program control flow: preserve errno and
+    // contain all formatter exceptions behind a stable fallback value.
     errno_guard preserve_errno;
     try {
         buffer output{options.max_record};
@@ -387,6 +409,8 @@ inline bool scan_quote(char value, char& quote, bool& escaped) noexcept
 
 inline bool plausible_template(std::string_view text, std::size_t opening) noexcept
 {
+    // Treat angle brackets as template syntax only when a plausible closing token
+    // exists; this helps avoid hiding commas after comparison expressions.
     std::size_t depth = 1;
     char quote = 0;
     bool escaped = false;
@@ -412,6 +436,8 @@ inline std::vector<std::string_view> split_names(std::string_view text,
                                                   std::size_t expected,
                                                   bool angles = true)
 {
+    // If the angle heuristic disagrees with the value count, retry without it.
+    // Truly ambiguous spellings receive stable generic names instead of failing.
     std::vector<std::string_view> names;
     names.reserve(expected);
     if (expected < 2) {
@@ -444,6 +470,7 @@ inline std::vector<std::string_view> split_names(std::string_view text,
 
 inline std::string_view basename(std::string_view path) noexcept
 {
+    // Accept both POSIX and Windows source paths in compiler-provided locations.
     const auto slash = path.find_last_of("/\\");
     return slash == std::string_view::npos ? path : path.substr(slash + 1);
 }
@@ -474,6 +501,7 @@ inline void append_context(buffer& out, const std::source_location& location) no
 template<class Body>
 void emit_record(const std::source_location& location, Body&& body) noexcept
 {
+    // Reserve the final byte for '\n' so the sink always sees a bounded record.
     errno_guard preserve_errno;
     try {
         buffer output{format_options{}.max_record - 1};
@@ -493,6 +521,8 @@ public:
          std::string_view expressions,
          Values&&... values) noexcept
     {
+        // The macro supplies source spellings beside the captured values. Parsing
+        // failure affects labels only; formatting and emission still proceed.
         std::vector<std::string_view> names;
         try { names = split_names(expressions, sizeof...(Values)); } catch (...) {}
         emit_record(location, [&](buffer& output) noexcept {
@@ -515,6 +545,8 @@ public:
 template<class Name>
 std::string scope_label(const Name& name) noexcept
 {
+    // String labels stay unquoted for readable paths; all other labels use the
+    // same bounded, exception-contained formatter as ordinary values.
     errno_guard preserve_errno;
     try {
         buffer output{format_options{}.max_string};
@@ -549,6 +581,8 @@ inline void emit_scope(const std::source_location& location,
 
 // Public API -------------------------------------------------------------------
 
+// Replacing the sink is serialized with emission. An empty sink disables output;
+// reset_sink restores the default stderr destination.
 inline void set_sink(sink destination) noexcept
 {
     detail::errno_guard preserve_errno;
@@ -560,12 +594,15 @@ inline void set_sink(sink destination) noexcept
 
 inline void reset_sink() noexcept { set_sink(detail::write_stderr); }
 
+// format exposes the value renderer without adding source context or emitting.
 template<class T>
 [[nodiscard]] std::string format(const T& value, format_options options = {}) noexcept
 {
     return detail::safe_format(value, options);
 }
 
+// scope is the RAII engine behind PEEK_SCOPE: it records entry, elapsed time,
+// nesting, and whether destruction occurs during stack unwinding.
 class scope {
 public:
     template<class Name>
@@ -605,7 +642,9 @@ private:
 
 } // namespace peek
 
-// Enabled macros evaluate each condition, name, and captured expression once.
+// PEEK evaluates each value once. PEEK_IF evaluates its condition once and its
+// values only when true. PEEK_SCOPE evaluates its label once and lasts for its block.
+// Scope variables use __LINE__, so place at most one PEEK_SCOPE on a source line.
 #define PEEK_DETAIL_JOIN_INNER(left, right) left##right
 #define PEEK_DETAIL_JOIN(left, right) PEEK_DETAIL_JOIN_INNER(left, right)
 #define PEEK_DETAIL_ERRNO_GUARD                                                    \
